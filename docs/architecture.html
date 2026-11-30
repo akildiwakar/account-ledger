@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Account Ledger Core: Architecture and Trade-offs</title>
+<style>
+  @page { size: A4; margin: 0; }
+  html, body { margin: 0; padding: 0; }
+  body { font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; font-size: 8.6pt; line-height: 1.33; color: #1c1c1e; }
+  .page { width: 210mm; height: 297mm; box-sizing: border-box; padding: 11mm 13mm 12mm 13mm; overflow: hidden;
+          position: relative; break-after: page; page-break-after: always; }
+  .page:last-of-type { break-after: auto; page-break-after: auto; }
+  .foot { position: absolute; left: 13mm; right: 13mm; bottom: 5.5mm; font-size: 7pt; color: #8a8a8e;
+          display: flex; justify-content: space-between; border-top: 0.5pt solid #d8d8dc; padding-top: 1.2mm; }
+  h1 { font-size: 14pt; margin: 0 0 1mm 0; letter-spacing: -0.1pt; }
+  .lede { color: #48484a; margin: 0 0 3mm 0; font-size: 8.3pt; }
+  h2 { font-size: 11pt; margin: 0 0 2mm 0; padding-bottom: 1mm; border-bottom: 0.8pt solid #1c1c1e; }
+  h3 { font-size: 9pt; margin: 2.6mm 0 0.9mm 0; }
+  p { margin: 0.8mm 0 1.6mm 0; }
+  ul { margin: 0.6mm 0 1.6mm 0; padding-left: 4.2mm; }
+  li { margin: 0.5mm 0; }
+  table { border-collapse: collapse; width: 100%; margin: 1mm 0 2mm 0; font-size: 7.9pt; line-height: 1.28; }
+  th, td { border: 0.5pt solid #c7c7cc; padding: 1mm 1.6mm; vertical-align: top; text-align: left; }
+  th { background: #f2f2f7; font-weight: 600; }
+  code { font-family: Menlo, Consolas, monospace; font-size: 7.6pt; }
+  .note { color: #48484a; font-size: 7.9pt; }
+  .box { border: 0.8pt solid #3a3a3c; border-radius: 1.5mm; padding: 1.8mm 2.6mm; margin: 2mm 0; background: #fafafa; }
+  .refs { font-size: 7.7pt; color: #3a3a3c; }
+  .refs a, a { color: #0b57d0; text-decoration: none; }
+  svg { display: block; width: 100%; height: auto; margin: 1mm 0 1.5mm 0; }
+  svg text { font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  .two { display: flex; gap: 4mm; } .two > div { flex: 1; }
+</style>
+</head>
+<body>
+
+<!-- ============================ PAGE 1 ============================ -->
+<section class="page">
+<h1>Account Ledger Core: Architecture and Trade-offs</h1>
+<p class="lede">Terms: <i>original booking day</i> (as sent), <i>value day</i> (when money counts), <i>processing day</i> (when the
+ledger learned of it). All state is in memory: guarantees cover validation failures and concurrent access, not crashes.</p>
+
+<h2>1. Current architecture and append-only at scale</h2>
+
+<svg viewBox="0 0 760 236" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Component diagram">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3a3a3c"/></marker>
+    <marker id="t" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L11,6 L0,12 z" fill="#ffffff" stroke="#3a3a3c"/></marker>
+  </defs>
+  <!-- layer bands -->
+  <text x="8" y="14" font-size="10" fill="#8a8a8e" font-weight="600">ADAPTERS (ledger.adapter)</text>
+  <text x="262" y="14" font-size="10" fill="#8a8a8e" font-weight="600">APPLICATION (ledger.application)</text>
+  <text x="532" y="14" font-size="10" fill="#8a8a8e" font-weight="600">DOMAIN (ledger.domain)</text>
+  <line x1="250" y1="6" x2="250" y2="230" stroke="#d8d8dc" stroke-dasharray="3,3"/>
+  <line x1="520" y1="6" x2="520" y2="230" stroke="#d8d8dc" stroke-dasharray="3,3"/>
+
+  <!-- adapter.in -->
+  <rect x="8" y="24" width="228" height="76" rx="5" fill="#ffffff" stroke="#3a3a3c"/>
+  <text x="18" y="41" font-size="11" font-weight="600">Replay</text>
+  <text x="18" y="55" font-size="9.5" fill="#48484a">delivers events in the given order,</text>
+  <text x="18" y="67" font-size="9.5" fill="#48484a">closes each business day</text>
+  <text x="18" y="84" font-size="11" font-weight="600">DayReportPrinter</text>
+  <text x="18" y="95" font-size="9.5" fill="#48484a">per-day report, restated history</text>
+
+  <!-- inbound port -->
+  <rect x="262" y="24" width="246" height="30" rx="5" fill="#f2f2f7" stroke="#3a3a3c"/>
+  <text x="272" y="43" font-size="11" font-weight="600">Ledger</text>
+  <text x="318" y="43" font-size="9.5" fill="#48484a">«inbound port»  submit · closeDay · queries</text>
+
+  <!-- LedgerService -->
+  <rect x="262" y="68" width="246" height="104" rx="5" fill="#ffffff" stroke="#3a3a3c" stroke-width="1.4"/>
+  <text x="272" y="85" font-size="11" font-weight="600">LedgerService</text>
+  <text x="372" y="85" font-size="9" fill="#48484a">owns all concurrency state</text>
+  <text x="272" y="101" font-size="9.5">• day gate: read side per submit/query, write per close</text>
+  <text x="272" y="114" font-size="9.5">• event identities: id → first content, never removed</text>
+  <text x="272" y="127" font-size="9.5">• processing claims and cached outcomes</text>
+  <text x="272" y="140" font-size="9.5">• account locks: one writer per account</text>
+  <text x="272" y="153" font-size="9.5">• event log (append-only)</text>
+  <text x="272" y="166" font-size="9.5">• closed-day results (idempotent closeDay)</text>
+
+  <!-- outbound port -->
+  <rect x="262" y="186" width="246" height="30" rx="5" fill="#f2f2f7" stroke="#3a3a3c"/>
+  <text x="272" y="205" font-size="11" font-weight="600">AccountRepository</text>
+  <text x="383" y="205" font-size="9.5" fill="#48484a">«outbound port»</text>
+
+  <!-- adapter.out -->
+  <rect x="8" y="186" width="196" height="30" rx="5" fill="#ffffff" stroke="#3a3a3c"/>
+  <text x="18" y="205" font-size="11" font-weight="600">InMemoryAccountRepository</text>
+
+  <!-- AccountLedger -->
+  <rect x="532" y="24" width="220" height="148" rx="5" fill="#ffffff" stroke="#1c1c1e" stroke-width="2"/>
+  <text x="542" y="41" font-size="11" font-weight="600">AccountLedger</text>
+  <text x="630" y="41" font-size="9" fill="#48484a">«aggregate, per account»</text>
+  <text x="542" y="55" font-size="9" fill="#48484a">financial consistency boundary</text>
+  <text x="542" y="71" font-size="9.5">• journal entries (append-only)</text>
+  <text x="542" y="84" font-size="9.5">• authorizations and their holds</text>
+  <text x="542" y="97" font-size="9.5">• interest accrual records</text>
+  <text x="542" y="110" font-size="9.5">• fee days and reported alerts</text>
+  <text x="542" y="123" font-size="9.5">• close: planClose (no change),</text>
+  <text x="552" y="136" font-size="9.5">then commit (appends only)</text>
+  <text x="542" y="149" font-size="9.5">• balance(value day, as known on)</text>
+  <text x="542" y="163" font-size="9" fill="#48484a">no I/O, no locks, no threads</text>
+  <rect x="532" y="186" width="220" height="30" rx="5" fill="#ffffff" stroke="#3a3a3c"/>
+  <text x="542" y="205" font-size="9.5">Money · Rate · BusinessDay · policies</text>
+
+  <!-- arrows -->
+  <line x1="236" y1="39" x2="261" y2="39" stroke="#3a3a3c" marker-end="url(#a)"/>
+  <line x1="385" y1="68" x2="385" y2="55" stroke="#3a3a3c" marker-end="url(#t)"/>
+  <text x="390" y="64" font-size="8" fill="#8a8a8e">implements</text>
+  <line x1="508" y1="120" x2="531" y2="120" stroke="#3a3a3c" marker-end="url(#a)"/>
+  <text x="505" y="114" font-size="8" fill="#8a8a8e" text-anchor="end"></text>
+  <line x1="385" y1="172" x2="385" y2="185" stroke="#3a3a3c" marker-end="url(#a)"/>
+  <line x1="204" y1="201" x2="261" y2="201" stroke="#3a3a3c" marker-end="url(#t)"/>
+  <text x="208" y="196" font-size="8" fill="#8a8a8e">implements</text>
+  <line x1="642" y1="172" x2="642" y2="185" stroke="#3a3a3c" marker-end="url(#a)"/>
+  <text x="8" y="230" font-size="8.5" fill="#8a8a8e">Arrows: calls / depends on (solid head), implements (open head). Dependencies point inwards only; ArchitectureTest enforces it.</text>
+</svg>
+
+<p><b>Why this shape.</b> I chose a light hexagonal layout so that the financial rules don't depend on storage or threading.
+The in-memory repository is one adapter behind the <code>AccountRepository</code> port, so persistence or partitioning doesn't
+change the rules. Neither is just a new adapter: they also need transaction boundaries, durable idempotency, recovery and
+per-account routing. Each account is one aggregate. The aggregate is both the consistency boundary,
+since everything an account's decisions need is inside it, and the unit of locking, so no decision spans two locks.</p>
+
+<h3>What breaks first at 100× volume <span class="note">(an estimate from the code's complexity; not measured)</span></h3>
+<p>Per account, with <i>n</i> historical entries, <i>p</i> pending entries, <i>a</i> accrual records and <i>h</i> authorizations:
+a balance scans every historical entry plus the pending ones. For each of up to 31 open value days, a close scans the entries
+twice (fee check, interest base) and the accrual book plus pending adjustments (the day's recorded accrual). Capitalization
+and the restatement check rescan the accruals, and expiry scans every authorization. That is ≈ O(31·(<i>n</i>+<i>p</i>+<i>a</i>) + <i>h</i>)
+per close, and O(<i>n</i>+<i>h</i>) per authorization for its available balance. The close holds the day gate's write side, so
+<b>every write waits for the whole close</b>, summed over all accounts. By this estimate, 100× entries means roughly 100× the scanning work in each account's
+close, and 100× accounts roughly 100× the scanning done while writes wait. The second bottleneck is the single event-log monitor.</p>
+
+<h3>State that grows without bound</h3>
+<table>
+<tr><th style="width:24%">State</th><th style="width:19%">Grows with</th><th>How it can be bounded</th></tr>
+<tr><td>Journal entries</td><td>every posting</td><td>It is the record: archive, never delete</td></tr>
+<tr><td>Interest accrual records</td><td>every day, plus adjustments</td><td>Fold days past the horizon into accrual checkpoints</td></tr>
+<tr><td><b>Event identities</b> (id → content)</td><td>every event id</td><td><b>Not by the 30-day horizon</b>: an expired id could be reused with other content. Keep a compact permanent index</td></tr>
+<tr><td>Event log</td><td>every event</td><td>It is the event store: archive</td></tr>
+<tr><td>Cached outcomes (claims)</td><td>every event</td><td>A bounded cache, rebuildable from the event log</td></tr>
+<tr><td>Closed-day results</td><td>every business day</td><td>Archive past the horizon</td></tr>
+<tr><td>Authorization history</td><td>every authorization</td><td>Archive records; keep authorization ids in a permanent index</td></tr>
+<tr><td>Per-account tracking sets</td><td>events, fee days, alerts</td><td>Fee days and alerts past the horizon can go; event-id sets follow the identity index</td></tr>
+<tr><td>Repository and lock map</td><td>every account opened</td><td>Partition by account. Evict idle accounts' locks only with coordination, so in-flight requests can't use different locks for one account</td></tr>
+</table>
+
+<h3>The cheapest structural change: a checkpoint at the back-value horizon</h3>
+<p>No new event can restate a day more than 30 days back. <b>Once no close work is unresolved for those days</b>, fold them into a
+per-account checkpoint (carried balance, accrual totals) and archive their entries. Add accrual checkpoints (net accrual per value
+day and a running total) and an active-authorization index (running active-hold total, plus the active set for expiry), so a close
+works on at most 31 days of data. Count turnover from the checkpoint as the carried opening balance's absolute value plus the
+retained entries, so balances stay bounded and the limit becomes per period, and close accounts one at a time instead of stopping the world. "As known on day <i>k</i>" questions for days before the checkpoint then need the archived journal.</p>
+<p><b>Known limitation: close recovery reaches back only 30 days.</b> A failed close is retried only for value days still inside the
+moving window. If the failure persists until a day leaves it, that day's fees and interest are never assessed (pinned by a test).
+Production needs unresolved close work tracked, or an operator to intervene, first. Compaction must wait until that work is
+reconciled.</p>
+<div class="foot"><span>Account Ledger Core · Architecture and Trade-offs</span><span>1 / 4</span></div>
+</section>
+
+<!-- ============================ PAGE 2 ============================ -->
+<section class="page">
+<h2>2. Value-dated entries in production</h2>
+<p>Value dating separates <i>when money counted</i> from <i>when the bank learned of it</i>. In a bank licensed by the Central Bank
+of the UAE (CBUAE), that second timeline is where the operational and regulatory surface comes from.</p>
+
+<h3>Operational surface</h3>
+<ul>
+<li><b>Statements stop being final.</b> A back-dated entry changes a day the customer has already been shown. Statements
+need versions, a record of what changed and why, and customer notification for material changes.</li>
+<li><b>Fees and interest move after the fact.</b> A correction can create fees on past days, or lower interest that was
+already shown. A fee triggered by the bank's own correction is a conduct and complaint risk.</li>
+<li><b>Closed periods reopen.</b> Ledger periods, scheme reconciliations and regulatory returns are prepared as of a date.
+A back-valued entry into a reported period needs a policy: restate and resubmit, or book the adjustment in the current
+period and disclose it.</li>
+<li><b>Decisions made on stale balances.</b> An authorization can be approved on a balance that is later restated below
+zero. Every balance is kept as known on each processing day, so the ledger can still show exactly what was known when an
+authorization was decided. That gives an audit trail for why it was approved. The window of exposure, between when money
+counts and when the bank learns of it, should be measured as a credit-risk metric.</li>
+<li><b>Back-dating can be abused.</b> Value dates can move money across interest days, fee days or reporting cut-offs, and
+blur when a transaction really happened. Every back-valued entry needs an author, a reason and an audit trail. Entries
+here keep the value day and the processing day, and events keep their original booking day; production adds the operator
+and the reason.</li>
+</ul>
+
+<h3>Corrections and refunds for the bank's own errors</h3>
+<p>The CBUAE <b>Consumer Protection Standards</b>, Article 5 (Business Conduct), <b>clauses 5.1.1.38–5.1.1.40</b>, deal with
+errors or omissions by the institution. They require an error to be corrected for <i>all</i> affected consumers, and any
+deduction or cost incurred directly because of it to be refunded. Affected consumers must be informed, and the institution
+must not benefit from its own error. Where a reversed entry was the bank's error, the fees it triggered fall within that
+remediation. Fee remediation is excluded from this assignment (REJECTED.md, criterion 6), but in production it is a
+requirement wherever it applies.</p>
+
+<div class="box"><b>The one control before go-live: back-value approval with maker-checker and an automatic impact preview.</b>
+The ledger already refuses value dates more than 30 days back (<code>BACK_VALUE_REQUIRES_APPROVAL</code>). Production would turn
+that refusal into an approval queue, triggered not only by the age of a correction but also by its <b>material financial
+impact</b>: the amount moved, the fees it would create, the interest it would restate, and the statements and returns it
+would change. A second person approves after reviewing a generated preview of exactly those effects. Small, recent,
+low-impact corrections flow straight through.
+<br><b>The 30-day window is a policy chosen for this assignment, not a regulatory requirement.</b> None of the frameworks
+below sets a back-value window. A bank would calibrate both thresholds with its risk and compliance functions.</div>
+
+<h3>Other frameworks that apply</h3>
+<ul>
+<li>The <b>Consumer Protection Regulation</b> (Circular C 8/2020) and its Standards also govern how fees and charges are
+disclosed and treated.</li>
+<li>The <b>Operational Risk Management Regulation</b> (C 1/2026, in force since 14 September 2026) is the framework under
+which back-dating controls and incident handling sit.</li>
+<li><b>Federal Decree-Law No. 10 of 2025</b> on anti-money laundering requires transaction records to be kept and made
+available to the authorities. Back-valued entries must never obscure when a transaction occurred.</li>
+</ul>
+
+<p class="refs"><b>References (CBUAE Rulebook):</b>
+<a href="https://rulebook.centralbank.ae/en/rulebook/article-5-business-conduct">Consumer Protection Standards, Article 5: Business Conduct (5.1.1.38–5.1.1.40)</a> ·
+<a href="https://rulebook.centralbank.ae/en/rulebook/consumer-protection-regulation">Consumer Protection Regulation (C 8/2020)</a> ·
+<a href="https://rulebook.centralbank.ae/en/rulebook/operational-risk-management-regulation">Operational Risk Management Regulation (C 1/2026)</a> ·
+<a href="https://rulebook.centralbank.ae/en/rulebook/federal-decree-law-no-10-2025-regarding-anti-money-laundering-and-combating-financing">Federal Decree-Law No. 10 of 2025 (AML/CFT)</a></p>
+<p class="note">These references describe the frameworks in general terms and are not legal advice. They should be checked
+against the current Rulebook text before any production use.</p>
+<div class="foot"><span>Account Ledger Core · Architecture and Trade-offs</span><span>2 / 4</span></div>
+</section>
+
+<!-- ============================ PAGE 3 ============================ -->
+<section class="page">
+<h2>3. Authorization lifecycle</h2>
+
+<svg viewBox="0 0 760 170" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Authorization state machine">
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3a3a3c"/></marker>
+  </defs>
+  <!-- REQUESTED (conceptual) -->
+  <rect x="10" y="62" width="120" height="44" rx="22" fill="#ffffff" stroke="#8a8a8e" stroke-dasharray="4,3"/>
+  <text x="70" y="82" font-size="11" font-weight="600" text-anchor="middle" fill="#48484a">REQUESTED</text>
+  <text x="70" y="96" font-size="8.5" text-anchor="middle" fill="#8a8a8e">conceptual input</text>
+  <!-- ACTIVE -->
+  <rect x="300" y="62" width="120" height="44" rx="22" fill="#ffffff" stroke="#1c1c1e" stroke-width="1.6"/>
+  <text x="360" y="82" font-size="11" font-weight="600" text-anchor="middle">ACTIVE</text>
+  <text x="360" y="96" font-size="8.5" text-anchor="middle" fill="#48484a">hold placed</text>
+  <!-- DECLINED -->
+  <rect x="300" y="126" width="120" height="36" rx="18" fill="#f2f2f7" stroke="#1c1c1e" stroke-width="2.4"/>
+  <text x="360" y="148" font-size="11" font-weight="600" text-anchor="middle">DECLINED</text>
+  <!-- SETTLED / VOIDED / EXPIRED -->
+  <rect x="610" y="8" width="130" height="36" rx="18" fill="#f2f2f7" stroke="#1c1c1e" stroke-width="2.4"/>
+  <text x="675" y="30" font-size="11" font-weight="600" text-anchor="middle">SETTLED</text>
+  <rect x="610" y="66" width="130" height="36" rx="18" fill="#f2f2f7" stroke="#1c1c1e" stroke-width="2.4"/>
+  <text x="675" y="88" font-size="11" font-weight="600" text-anchor="middle">VOIDED</text>
+  <rect x="610" y="124" width="130" height="36" rx="18" fill="#f2f2f7" stroke="#1c1c1e" stroke-width="2.4"/>
+  <text x="675" y="146" font-size="11" font-weight="600" text-anchor="middle">EXPIRED</text>
+  <!-- transitions -->
+  <line x1="130" y1="84" x2="299" y2="84" stroke="#3a3a3c" marker-end="url(#b)"/>
+  <text x="214" y="76" font-size="9" text-anchor="middle">available − hold ≥ 0</text>
+  <path d="M110,104 C150,145 230,146 299,144" fill="none" stroke="#3a3a3c" marker-end="url(#b)"/>
+  <text x="200" y="154" font-size="9" text-anchor="middle">would go below zero (no hold)</text>
+  <path d="M420,74 C500,40 540,28 609,26" fill="none" stroke="#3a3a3c" marker-end="url(#b)"/>
+  <text x="540" y="16" font-size="9" text-anchor="middle">settlement ≤ hold</text>
+  <line x1="420" y1="84" x2="609" y2="84" stroke="#3a3a3c" marker-end="url(#b)"/>
+  <text x="515" y="78" font-size="9" text-anchor="middle">void event</text>
+  <path d="M420,94 C500,128 540,140 609,142" fill="none" stroke="#3a3a3c" marker-end="url(#b)"/>
+  <text x="535" y="157" font-size="9" text-anchor="middle">7 days, at a close</text>
+  <text x="10" y="20" font-size="8.5" fill="#8a8a8e">Bold border = terminal. Leaving ACTIVE releases the hold.</text>
+  <text x="10" y="33" font-size="8.5" fill="#8a8a8e">Each change records the event that caused it (if any) and the day.</text>
+</svg>
+<p class="note">REQUESTED stands for the incoming authorization request. It is not a stored status: an authorization is created
+directly as ACTIVE or DECLINED.</p>
+
+<h3>Ways an authorization ends without a matching settlement (terminal states)</h3>
+<table>
+<tr><th style="width:15%">State</th><th style="width:28%">Real-world scenario</th><th>Required behaviour</th></tr>
+<tr><td><b>Declined</b></td><td>Card used with insufficient available funds</td><td>No hold. The decision is recorded together with the available
+balance it was made on, and the authorization id is never reused. A decline is a business outcome, not an error.</td></tr>
+<tr><td><b>Expired</b><br>(active for 7 days)</td><td>Order cancelled; offline merchant never clears; abandoned hotel or car-hire pre-authorization</td>
+<td>The hold is released at the close and the end day is recorded. Production should set expiry by merchant category (hotels and
+car hire run longer).</td></tr>
+<tr><td><b>Voided</b></td><td>Merchant cancels before clearing; customer abandons at the till</td><td>The hold is released immediately and the
+voiding event is recorded.</td></tr>
+</table>
+
+<h3>Settlement attempts that are refused (the authorization's state does not change)</h3>
+<table>
+<tr><th style="width:21%">Refused attempt</th><th style="width:24%">Scenario</th><th>Production handling (subject to the applicable card scheme's rules)</th></tr>
+<tr><td>Above the hold</td><td>Tip; fuel pre-authorization; currency drift</td><td>Within a scheme-permitted tolerance for the merchant category, accept.
+Beyond it, send to an exceptions queue to honour or dispute.</td></tr>
+<tr><td>Second presentment (already settled)</td><td>Duplicate clearing record; split shipment</td><td>Refuse a duplicate and reconcile it. A split
+shipment needs multi-capture, which is cut.</td></tr>
+<tr><td>After expiry or void</td><td>Late presentment</td><td>Not accepted automatically. Some late presentments must be honoured under scheme rules,
+and others can be charged back within the scheme's time limits. The decision goes to an exceptions queue.</td></tr>
+<tr><td>Against a declined authorization</td><td>Stand-in processing while the bank was unreachable</td><td>Reconcile against the scheme's stand-in
+records. Honour it if the rules require it; otherwise dispute it. Never drop it silently.</td></tr>
+<tr><td>No authorization at all</td><td>Offline transaction, force post, or misrouted record</td><td>In this assignment: rejected, and the customer is
+untouched. In production it depends on whether clearing has already moved the money. If it has, record it against an internal
+suspense account and match, honour or charge it back within the scheme's time limits. If it hasn't, refusing or disputing it
+may be correct.</td></tr>
+<tr><td>Plain reversal of a settlement</td><td>Refund or chargeback</td><td>Refused. A refund or chargeback is its own event, linked to the authorization.</td></tr>
+</table>
+
+<h3>Production considerations (not implemented as lifecycle states)</h3>
+<ul>
+<li><b>Account closure or card blocking while holds are active:</b> refuse new authorizations, and keep existing holds until
+presentment or expiry, because the merchant was already promised the funds. Handle the details according to scheme rules.</li>
+<li><b>Partial voids, incremental authorizations, multi-capture, and tolerances or expiry by merchant category</b> are not modelled.
+Some legitimate presentments are therefore refused (section 4).</li>
+</ul>
+<div class="foot"><span>Account Ledger Core · Architecture and Trade-offs</span><span>3 / 4</span></div>
+</section>
+
+<!-- ============================ PAGE 4 ============================ -->
+<section class="page">
+<h2>4. What I cut, and why</h2>
+<table>
+<tr><th style="width:21%">Simplification or excluded capability</th><th style="width:30%">Why it was excluded</th><th>Production risk deferred</th></tr>
+<tr><td>Persistence and durability</td><td>The assignment asks for an in-memory core</td><td>A crash loses every posting. "All or nothing" here covers refused
+instructions, failed close plans and concurrent readers, not a crash or a JVM error part-way through applying. Production needs a durable
+append-only log, written before an event is acknowledged.</td></tr>
+<tr><td>Double-entry with internal accounts</td><td>Every event touches one customer account, so the internal side changes no customer number</td><td>No
+structural proof that money is conserved, no bank-side records (fee income, interest expense, scheme settlement), and nowhere to
+park unmatched settlements.</td></tr>
+<tr><td>Suspense and force-post handling</td><td>Criterion 4 asks for a plain rejection</td><td>Where clearing has already moved the money,
+rejection creates a reconciliation break with the card scheme.</td></tr>
+<tr><td>Fee refunds and remediation</td><td>No refund rule is given, so one would be an invented policy</td><td>Fees outlive the corrections that
+caused them (the known-failure test: 75.00), and refunds for the bank's own errors are a production obligation (section 2).</td></tr>
+<tr><td>Fees in other currencies; FX</td><td>Only one fee schedule is given</td><td>An overdrawn BHD account can't be charged. It is reported as
+<code>FEE_SCHEDULE_MISSING</code>, not hidden.</td></tr>
+<tr><td>Business calendar</td><td>Days are abstract in the assignment</td><td>Weekends (Saturday and Sunday in the UAE), holidays and cut-off times
+decide value days and accrual days in reality.</td></tr>
+<tr><td>Interest conventions and rate precision</td><td>One flat daily rate is given</td><td>No day-count basis, compounding, tiers or debit interest;
+Islamic accounts need profit distribution, not interest. Whole basis points per day can't express an annual rate ÷ 365.
+Restatements after capitalization are reported for manual adjustment.</td></tr>
+<tr><td>Rich authorization features</td><td>Not exercised by the assignment</td><td>No partial void, incremental authorization, multi-capture or
+tolerance by merchant category, so some legitimate presentments are refused.</td></tr>
+<tr><td>Ordering across requests</td><td>In-process locks give safety, which is what the core needs</td><td>Two simultaneous requests for one account are
+ordered by the thread scheduler. A deterministic order needs a sequencer, such as a log partitioned by account.</td></tr>
+<tr><td>Distribution</td><td>One process is enough for the assignment</td><td>Scaling out needs partitioning by account and a protocol for anything
+that touches two accounts.</td></tr>
+<tr><td>Compaction and retention</td><td>The replay covers six days</td><td>State grows without bound (section 1). The overflow guard is a
+<i>lifetime</i> turnover limit per account. Events may use half of it, and closes keep the other half, which is finite. A very active
+account would eventually stop accepting events.</td></tr>
+<tr><td>Tracking unresolved close work; suspending failing accounts</td><td>Failures are isolated and reported, which was enough for the assignment</td>
+<td>A day that leaves the 30-day window while its close keeps failing is never assessed (section 1). A failing account is reported daily
+but still accepts events.</td></tr>
+<tr><td>Forward-dated value dates</td><td>None in the assignment</td><td>Scheduled payments are refused rather than held for their date.</td></tr>
+<tr><td>Operator identity and approval workflow</td><td>No users or roles in scope</td><td>Back-dated entries can't be attributed to a person, and only
+the hard 30-day refusal exists, not the maker-checker control (section 2).</td></tr>
+<tr><td>Performance measurement</td><td>The cost was analysed rather than benchmarked</td><td>The 100× estimate in section 1 is unverified; a load
+test should come before any optimization.</td></tr>
+</table>
+<p class="note">The ledger implements these choices as stated in the repository (README, AMBIGUITIES.md, REJECTED.md, NUMBERS.md and
+docs/adr). The implementation was AI-assisted; the decisions and trade-offs above are mine.</p>
+<div class="foot"><span>Account Ledger Core · Architecture and Trade-offs</span><span>4 / 4</span></div>
+</section>
+
+<script>
+  // Layout self-check for rendering: record any page whose content overflows its A4 box.
+  const over = [];
+  document.querySelectorAll('.page').forEach((p, i) => {
+    const extra = p.scrollHeight - p.clientHeight;
+    if (extra > 0) over.push('page ' + (i + 1) + ': +' + extra + 'px');
+  });
+  document.body.setAttribute('data-overflow', over.length ? over.join('; ') : 'none');
+</script>
+</body>
+</html>

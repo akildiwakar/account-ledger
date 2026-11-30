@@ -96,5 +96,5 @@ A refused criterion is tested by asserting the correct behaviour instead.
 - [x] `REJECTED.md`: refused criteria with reasons, plus approaches abandoned mid-build
 - [x] One failing test against my own design, annotated inline with what it reveals
   (`src/test/java/ledger/knownfailure/FeesOutliveTheirCauseTest.java`, run with `./mvnw test -Pknown-failure`)
-- [ ] `WORKLOG.md`: timestamped, written by the maintainer
+- [x] `WORKLOG.md`: timestamped, prepared by the maintainer with AI assistance
 - [x] Architecture and trade-offs document (PDF, 2–4 pages): `docs/architecture.pdf`
