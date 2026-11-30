@@ -1,0 +1,8 @@
+# Send only what the image needs: no build output, IDE files, git metadata or docs. Everything under src/
+# is sent, so build from a clean checkout.
+*
+!pom.xml
+!mvnw
+!.mvn/
+!src/
+**/.DS_Store

@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: Build and test (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 21 is the compile target; 25 proves the build also works on the newest LTS.
+        java: ['21', '25']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - name: Build and run the test suite
+        run: ./mvnw -B clean verify
+      - name: The deliberately failing test still fails, and for its documented reason
+        run: |
+          if ./mvnw -B test -Pknown-failure > known-failure.log 2>&1; then
+            echo "FeesOutliveTheirCauseTest passed, but it is meant to fail (see REJECTED.md, criterion 6)"; exit 1
+          fi
+          for expected in "Day 2 ends at AED 225.00" "Day 4 ends at AED 415.00" "Day 5 ends at AED 390.00"; do
+            grep -q "$expected" known-failure.log || { echo "missing expected failure: $expected"; cat known-failure.log; exit 1; }
+          done
+          echo "Known failure fails as documented."
+
