@@ -1,0 +1,120 @@
+==============================================================================
+Day 1
+==============================================================================
+Events
+  E1   CREDIT     ACC-001  AED 1200.00, value Day 1
+      -> POSTED AED 1200.00
+  E2   DEBIT      ACC-001  AED 950.00, value Day 1
+      -> POSTED AED -950.00
+Accounts at close
+  ACC-001  closing ledger balance AED 250.00  |  available AED 250.00
+      fees assessed: none
+      authorizations: none
+  ACC-002  closing ledger balance BHD 0.000  |  available BHD 0.000
+      fees assessed: none
+      authorizations: none
+Errors
+  none
+
+==============================================================================
+Day 2
+==============================================================================
+Events
+  E3   AUTHORIZE  ACC-001  Auth-A hold AED 200.00
+      -> APPROVED, available after the hold AED 50.00
+Accounts at close
+  ACC-001  closing ledger balance AED 250.00  |  available AED 50.00
+      fees assessed: none
+      authorizations: Auth-A ACTIVE (holding AED 200.00)
+  ACC-002  closing ledger balance BHD 0.000  |  available BHD 0.000
+      fees assessed: none
+      authorizations: none
+Errors
+  none
+
+==============================================================================
+Day 3
+==============================================================================
+Events
+  E4   CREDIT     ACC-001  AED 400.00, value Day 3
+      -> POSTED AED 400.00
+Accounts at close
+  ACC-001  closing ledger balance AED 650.00  |  available AED 450.00
+      fees assessed: none
+      authorizations: Auth-A ACTIVE (holding AED 200.00)
+  ACC-002  closing ledger balance BHD 0.000  |  available BHD 0.000
+      fees assessed: none
+      authorizations: none
+Errors
+  none
+
+==============================================================================
+Day 4
+==============================================================================
+Events
+  E5   SETTLE     ACC-001  Auth-A for AED 185.00, value Day 4
+      -> POSTED AED -185.00
+  E6   SETTLE     ACC-001  Auth-Z for AED 180.00, value Day 4
+      -> REJECTED UNKNOWN_AUTHORIZATION: no authorization Auth-Z on ACC-001
+Accounts at close
+  ACC-001  closing ledger balance AED 465.00  |  available AED 465.00
+      fees assessed: none
+      authorizations: Auth-A SETTLED (settled 185.00 of AED 200.00, rest released)
+  ACC-002  closing ledger balance BHD 0.000  |  available BHD 0.000
+      fees assessed: none
+      authorizations: none
+Errors
+  E6 REJECTED UNKNOWN_AUTHORIZATION: no authorization Auth-Z on ACC-001
+
+==============================================================================
+Day 5
+==============================================================================
+Events
+  E7   DEBIT      ACC-001  AED 620.00, value Day 2 (back-valued)
+      -> POSTED AED -620.00
+  E8   AUTHORIZE  ACC-001  Auth-B hold AED 90.00
+      -> DECLINED, available would have been AED -245.00
+Accounts at close
+  ACC-001  closing ledger balance AED -230.00  |  available AED -230.00
+      fees assessed: AED 25.00 for Day 2, AED 25.00 for Day 4, AED 25.00 for Day 5
+      authorizations: Auth-A SETTLED (settled 185.00 of AED 200.00, rest released), Auth-B DECLINED (requested AED 90.00)
+  ACC-002  closing ledger balance BHD 0.000  |  available BHD 0.000
+      fees assessed: none
+      authorizations: none
+Errors
+  none
+
+==============================================================================
+Day 6
+==============================================================================
+Events
+  E9   REVERSE    ACC-001  reverses E7, value Day 2 (back-valued)
+      -> POSTED AED 620.00
+  E10  CREDIT     ACC-002  BHD 10.000, value Day 5, in 3 instalments
+      -> POSTED 3.334 + 3.333 + 3.333 (BHD) [late: booked Day 5, processed Day 6]
+Accounts at close
+  ACC-001  closing ledger balance AED 390.93  |  available AED 390.93
+      fees assessed: none
+      authorizations: Auth-A SETTLED (settled 185.00 of AED 200.00, rest released), Auth-B DECLINED (requested AED 90.00)
+      interest capitalized: AED 0.93
+  ACC-002  closing ledger balance BHD 10.008  |  available BHD 10.008
+      fees assessed: none
+      authorizations: none
+      interest capitalized: BHD 0.008
+Errors
+  none
+
+==============================================================================
+Restated history: every day's closing balance as known at the end of Day 6
+==============================================================================
+                               Day 1     Day 2     Day 3     Day 4     Day 5     Day 6
+  ACC-001 as known then       250.00    250.00    650.00    465.00   -230.00    390.93
+  ACC-001 restated            250.00    225.00    625.00    415.00    390.00    390.93
+  ACC-001 interest accrued      0.10      0.09      0.25      0.17      0.16      0.16   total AED 0.93
+  ACC-002 as known then        0.000     0.000     0.000     0.000     0.000    10.008
+  ACC-002 restated             0.000     0.000     0.000     0.000    10.000    10.008
+  ACC-002 interest accrued     0.000     0.000     0.000     0.000     0.004     0.004   total BHD 0.008
+
+Final balances at the end of Day 6
+  ACC-001  AED 390.93
+  ACC-002  BHD 10.008
